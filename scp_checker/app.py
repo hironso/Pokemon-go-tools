@@ -8,6 +8,7 @@ SCPランクチェッカー - Streamlit エントリポイント（薄い UI 層
 """
 
 import html
+import importlib
 import sys
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,13 @@ import streamlit as st
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
+
+import src.scp_checker.scp_checker as _scp_logic  # noqa: E402
+
+# Streamlit Cloud のホットリロード時に ../src/ 配下の旧モジュールが sys.modules に
+# 残ったまま app.py だけ再実行されるケースに備え、新関数が未定義なら再読み込みする
+if not hasattr(_scp_logic, "resolve_pokemon_name"):
+    importlib.reload(_scp_logic)
 
 from src.esal.pokedex_reader import load_pokedex_full  # noqa: E402
 from src.esal.scp_checker_reader import load_rank_checker_template  # noqa: E402
