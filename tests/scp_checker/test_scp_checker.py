@@ -22,7 +22,9 @@ from src.scp_checker.scp_checker import (
     calculate_results,
     format_output,
     is_shadow,
+    normalize_pokemon_name,
     parse_rank_input,
+    resolve_pokemon_name,
 )
 
 # ============================================================
@@ -856,3 +858,133 @@ class TestApplyBulkReplace:
         )
         assert err is None
         assert new_list[0][0] == "Sプクリン"
+
+    def test_replace_name_to_normalized_automatically(self) -> None:
+        """置換後のポケモン名の表記ゆれ（ひらがな・全角括弧・全角S）が自動正規化されること。"""
+        pokedex = {
+            **_POKEDEX,
+            "パフュートン(オス)": {"dex": 916, "hp_base": 242, "atk_base": 186, "def_base": 153},
+        }
+        reqs = [("プクリン", "S", 1, 12, 6, False)]
+        new_list, success, err = apply_bulk_replace(
+            reqs, "プクリン", "変更なし", "Ｓぱふゅーとん（おす）", "変更なし", pokedex
+        )
+        assert err is None
+        assert new_list[0][0] == "Sパフュートン(オス)"
+        assert new_list[0][5] is True
+        assert success is not None and "Sパフュートン(オス)" in success
+
+
+    def test_replace_name_to_exact_match_with_derivatives_succeeds(self) -> None:
+        """完全一致＋派生あり（ガーディ等）でも、そのまま一括置換できること（Rev1.12）。"""
+        pokedex = {
+            **_POKEDEX,
+            "ガーディ": {"dex": 58, "hp_base": 146, "atk_base": 136, "def_base": 93},
+            "ヒスイガーディ": {"dex": 58, "hp_base": 155, "atk_base": 142, "def_base": 92},
+        }
+        reqs = [("プクリン", "S", 1, 12, 6, False)]
+        new_list, success, err = apply_bulk_replace(
+            reqs, "プクリン", "変更なし", "ガーディ", "変更なし", pokedex
+        )
+        assert err is None
+        assert new_list[0][0] == "ガーディ"
+        assert success is not None and "ガーディ" in success
+
+
+# ============================================================
+# normalize_pokemon_name / resolve_pokemon_name
+# ============================================================
+
+
+class TestResolvePokemonName:
+    _EXT_POKEDEX: dict[str, dict] = {
+        "ピカチュウ": {"dex": 25, "hp_base": 111, "atk_base": 112, "def_base": 96},
+        "キュウコン": {"dex": 38, "hp_base": 177, "atk_base": 169, "def_base": 190},
+        "アローラキュウコン": {"dex": 38, "hp_base": 177, "atk_base": 170, "def_base": 193},
+        "ガーディ": {"dex": 58, "hp_base": 146, "atk_base": 136, "def_base": 93},
+        "ヒスイガーディ": {"dex": 58, "hp_base": 155, "atk_base": 142, "def_base": 92},
+        "パフュートン(オス)": {"dex": 916, "hp_base": 242, "atk_base": 186, "def_base": 153},
+        "パフュートン(メス)": {"dex": 916, "hp_base": 251, "atk_base": 169, "def_base": 162},
+        "ギラティナ(オリジンフォルム)": {
+            "dex": 487,
+            "hp_base": 284,
+            "atk_base": 225,
+            "def_base": 187,
+        },
+        "ギラティナ(アナザーフォルム)": {
+            "dex": 487,
+            "hp_base": 284,
+            "atk_base": 187,
+            "def_base": 225,
+        },
+        "ジガルデ(10％フォルム)": {"dex": 718, "hp_base": 144, "atk_base": 205, "def_base": 173},
+        "ポリゴンZ": {"dex": 474, "hp_base": 198, "atk_base": 264, "def_base": 150},
+    }
+
+    def test_normalize_converts_hiragana_fullwidth_and_spaces(self) -> None:
+        assert normalize_pokemon_name(" ひすい がーでぃ ") == "ヒスイガーディ"
+        assert normalize_pokemon_name("ギラティナ（オリジンフォルム）") == (
+            "ギラティナ(オリジンフォルム)"
+        )
+        assert normalize_pokemon_name("ジガルデ(10％フォルム)") == "ジガルデ(10%フォルム)"
+        assert normalize_pokemon_name("ぽりごんｚ") == "ポリゴンZ"
+
+    def test_resolve_unique_match_without_derivatives_returns_no_candidates(self) -> None:
+        """完全一致かつ他に部分一致候補が無い場合（ピカチュウ・ヒスイガーディ等）は候補空。"""
+        assert resolve_pokemon_name("ピカチュウ", self._EXT_POKEDEX) == ("ピカチュウ", False, [])
+        assert resolve_pokemon_name("ひすいがーでぃ", self._EXT_POKEDEX) == (
+            "ヒスイガーディ",
+            False,
+            [],
+        )
+        assert resolve_pokemon_name("ギラティナ（オリジンフォルム）", self._EXT_POKEDEX) == (
+            "ギラティナ(オリジンフォルム)",
+            False,
+            [],
+        )
+        assert resolve_pokemon_name("ジガルデ(10%フォルム)", self._EXT_POKEDEX) == (
+            "ジガルデ(10％フォルム)",
+            False,
+            [],
+        )
+        assert resolve_pokemon_name("Ｓひすいがーでぃ", self._EXT_POKEDEX) == (
+            "ヒスイガーディ",
+            True,
+            [],
+        )
+
+    def test_resolve_exact_match_with_derivatives_returns_candidates(self) -> None:
+        """完全一致＋派生あり（ガーディ・キュウコン等）は正式名と候補一覧の両方を返す。"""
+        assert resolve_pokemon_name("ガーディ", self._EXT_POKEDEX) == (
+            "ガーディ",
+            False,
+            ["ガーディ", "ヒスイガーディ"],
+        )
+        assert resolve_pokemon_name("Sガーディ", self._EXT_POKEDEX) == (
+            "ガーディ",
+            True,
+            ["ガーディ", "ヒスイガーディ"],
+        )
+        assert resolve_pokemon_name("きゅうこん", self._EXT_POKEDEX) == (
+            "キュウコン",
+            False,
+            ["キュウコン", "アローラキュウコン"],
+        )
+
+    def test_resolve_partial_candidates_and_preserve_s_flag(self) -> None:
+        canonical, has_s, cands = resolve_pokemon_name("ぱふゅーとん", self._EXT_POKEDEX)
+        assert canonical is None
+        assert has_s is False
+        assert set(cands) == {"パフュートン(オス)", "パフュートン(メス)"}
+
+        canonical_s, has_s_s, cands_s = resolve_pokemon_name("Sギラティナ", self._EXT_POKEDEX)
+        assert canonical_s is None
+        assert has_s_s is True
+        assert set(cands_s) == {
+            "ギラティナ(アナザーフォルム)",
+            "ギラティナ(オリジンフォルム)",
+        }
+
+    def test_resolve_zero_candidates(self) -> None:
+        assert resolve_pokemon_name("存在しないポケモン", self._EXT_POKEDEX) == (None, False, [])
+        assert resolve_pokemon_name("S", self._EXT_POKEDEX) == (None, True, [])

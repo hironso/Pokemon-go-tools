@@ -8,8 +8,11 @@ SCPランクチェッカーの features 層。
 from __future__ import annotations
 
 import math
+import re
+import unicodedata
 from collections import defaultdict
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 # 内部で使う混合型辞書・リクエストタプルの型エイリアス
 _Row = dict[str, Any]          # rows の各要素（idx/name/scp_cont/atk 等を持つ）
@@ -335,6 +338,85 @@ def base_name(name: str, pokedex: _Pokedex) -> str:
     return name
 
 
+def normalize_pokemon_name(name: str) -> str:
+    """
+    ポケモン名の表記ゆれを吸収した照合用文字列を返す（仕様書 2-1 章 Rev1.11）。
+
+    ・全角/半角の統一（NFKC：全角括弧→半角、全角％→半角%、全角英数字→半角、半角カナ→全角カナ）
+    ・前後空白および不要なスペースの除去
+    ・ひらがな → カタカナ変換
+    ・英字の大文字統一（例：ポリゴンz → ポリゴンZ）
+    """
+    normalized = unicodedata.normalize("NFKC", name)
+    normalized = re.sub(r"\s+", "", normalized)
+    chars: list[str] = []
+    for ch in normalized:
+        code = ord(ch)
+        # ひらがな（ぁ〜ゖ）を対応するカタカナ（ァ〜ヶ）へ変換
+        if 0x3041 <= code <= 0x3096:
+            chars.append(chr(code + 0x60))
+        else:
+            chars.append(ch)
+    return "".join(chars).upper()
+
+
+def split_shadow_prefix(raw_name: str) -> tuple[bool, str]:
+    """
+    先頭のシャドウ識別子（半角/全角の S/s）を分離し、(シャドウ指定有無, ベース名) を返す。
+    マスタ内に S で始まる通常ポケモンは存在しないため、常に先頭文字のみで安全に分離できる。
+    """
+    stripped = raw_name.strip()
+    if stripped and stripped[0] in ("S", "s", "Ｓ", "ｓ"):
+        return True, stripped[1:].strip()
+    return False, stripped
+
+
+def resolve_pokemon_name(
+    raw_name: str,
+    pokedex: _Pokedex,
+    max_candidates: int = 10,
+) -> tuple[str | None, bool, list[str]]:
+    """
+    入力ポケモン名を表記ゆれ正規化してマスタ照合し、(正式ベース名, 先頭S有無, 候補一覧) を返す。
+
+    ・正規化後に完全一致し、他に部分一致する派生が無い場合： (マスタ正式名, 先頭S有無, [])
+    ・完全一致＋他に部分一致する派生がある場合（Rev1.12）：
+        (マスタ正式名, 先頭S有無, [マスタ正式名, 派生候補...])
+    ・完全一致せず部分一致候補がある場合： (None, 先頭S有無, 候補リスト[最大 max_candidates 件])
+      候補は前方一致を優先し、短い名前・辞書順で並べる。
+    """
+    has_s_prefix, base_raw = split_shadow_prefix(raw_name)
+    norm_query = normalize_pokemon_name(base_raw)
+    if not norm_query:
+        return None, has_s_prefix, []
+
+    # 正規化ベースでの完全一致・部分一致を1パスで収集
+    exact_matches: list[str] = []
+    partial_matches: list[tuple[str, str]] = []
+    for key in pokedex:
+        norm_key = normalize_pokemon_name(key)
+        if norm_key == norm_query:
+            exact_matches.append(key)
+        elif norm_query in norm_key:
+            partial_matches.append((key, norm_key))
+
+    canonical = exact_matches[0] if len(exact_matches) == 1 else None
+
+    # 完全一致のみで他に部分一致候補が無い場合（例：ピカチュウ、ヒスイガーディ）は候補不要
+    if canonical is not None and not partial_matches:
+        return canonical, has_s_prefix, []
+
+    # 複数候補がある場合は前方一致優先・文字数昇順・辞書順で並べる（完全一致は先頭）
+    partial_matches.sort(
+        key=lambda item: (not item[1].startswith(norm_query), len(item[0]), item[0])
+    )
+    candidates: list[str] = []
+    if canonical is not None:
+        candidates.append(canonical)
+    candidates.extend(key for key, _ in partial_matches)
+    return canonical, has_s_prefix, candidates[:max_candidates]
+
+
 # ============================================================
 # 公開：ファイルアップロードのパース
 # ============================================================
@@ -590,10 +672,12 @@ def apply_bulk_replace(
     if not name_to and league_to == "変更なし":
         return requests, None, "置換後のポケモン名またはリーグを指定してください。"
 
+    resolved_name_to = ""
     if name_to:
-        lookup_to = base_name(name_to, pokedex)
-        if lookup_to not in pokedex:
+        canonical_to, has_s_to, _ = resolve_pokemon_name(name_to, pokedex)
+        if canonical_to is None:
             return requests, None, f"「{name_to}」はpokedex_numbers.txtに存在しません。"
+        resolved_name_to = f"S{canonical_to}" if has_s_to else canonical_to
 
     def is_target(n: str, lg: str) -> bool:
         name_match = (not name_from) or (n == name_from)
@@ -608,7 +692,7 @@ def apply_bulk_replace(
         n, lg, iv_a, iv_d, iv_h, sw = entry
         if not is_target(n, lg):
             return entry
-        new_name = name_to if name_to else n
+        new_name = resolved_name_to if resolved_name_to else n
         new_league = league_to if league_to != "変更なし" else lg
         new_shadow = is_shadow(new_name, pokedex)  # 置換後の名前で先頭 S を再判定
         return (new_name, new_league, iv_a, iv_d, iv_h, new_shadow)
@@ -618,7 +702,8 @@ def apply_bulk_replace(
     # 成功メッセージ：指定された項目（name_from 非空 / league_from != "変更なし"）のみ列挙
     msg_parts: list[str] = []
     if name_from:
-        msg_parts.append(f"名前「{name_from}」→「{name_to if name_to else '変更なし'}」")
+        to_display = resolved_name_to if resolved_name_to else "変更なし"
+        msg_parts.append(f"名前「{name_from}」→「{to_display}」")
     if league_from != "変更なし":
         msg_parts.append(
             f"リーグ「{league_from}」→「{league_to if league_to != '変更なし' else '変更なし'}」"
