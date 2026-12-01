@@ -719,6 +719,7 @@ def _build_added_table_html(
             "<thead><tr>"
             '<th class="scp-col-left">個体</th>'
             '<th class="scp-col-num">SCPRANK</th>'
+            '<th class="scp-col-num">SCP</th>'
             '<th class="scp-col-num">ATK</th>'
             '<th class="scp-col-num">CP</th>'
             '<th class="scp-col-num">Level</th>'
@@ -746,6 +747,7 @@ def _build_added_table_html(
             "<tr>"
             f'<td class="scp-col-left">{id_text}</td>'
             f'<td class="scp-col-num scp-col-rank">{row["rank"]:04d}</td>'
+            f'<td class="scp-col-num">{row["scp"]}</td>'
             f'<td class="scp-col-num">{row["atk"]:.2f}</td>'
             f'<td class="scp-col-num">{row["cp"]}</td>'
             f'<td class="scp-col-num">{row["level"]:.1f}</td>'
